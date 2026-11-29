@@ -296,6 +296,19 @@ impl Proposer {
         remaining: Duration,
     ) -> Result<Value, String> {
         let request = validate_request(args)?;
+        self.propose_request(job_id, workspace, &request, remaining)
+            .await
+    }
+
+    /// Run one proposal for an already-validated request. `propose_and_validate`
+    /// builds its requests itself, with its own per-call ceiling (120 s).
+    pub async fn propose_request(
+        &self,
+        job_id: &str,
+        workspace: &Path,
+        request: &ProposeRequest,
+        remaining: Duration,
+    ) -> Result<Value, String> {
         let windows = request
             .targets
             .iter()
@@ -313,7 +326,7 @@ impl Proposer {
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": Self::user_message(&request, &windows)},
+                {"role": "user", "content": Self::user_message(request, &windows)},
             ],
         });
         let url = format!(
