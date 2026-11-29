@@ -1,5 +1,18 @@
 # Contract releases
 
+## contracts-v1.6.0
+
+Add the connector-local fix loop, `propose_and_validate`.
+
+- **Schemas:** new `propose_and_validate.request.json` and `propose_and_validate.response.json`. The verb is added to the connector `action` and `result` allowlists.
+- **Request:** the same typed incident context as `propose_patch` (no prompt field), plus deploy `manifests`, the `validation_plan`, an optional `max_changed_files` gate and an optional deterministic `fallback_patch` from raphael-core.
+- **Loop:** the connector proposes (customer model first, then the fallback), gates, deploys and validates in the job's sandbox, and retries with the rejection reason.
+- **Budget:** `max_attempts` (maximum 3), `per_call_timeout_seconds` (maximum 120), `total_model_seconds` (maximum 360) and `loop_deadline_seconds` (60–900). Hosted reasoning models get 120 s per call and 6 minutes in total, inside a 15-minute loop.
+- **Response:** `validated`, `not_validated`, `declined` or `unavailable`. Only a validated patch is returned, as `final` with its deploy and validation results. Rejected attempts are summarized without contents, and `final.deploy` must not carry `rendered_files`.
+- **Secrets:** keys, prompts, completions and rendered manifests never appear on the wire.
+
+**Compatibility:** connectors older than this release reject the unknown verb. Consumers must treat that as unsupported and fall back to the step-by-step `deploy_revision` and `run_validation` flow. Older closed consumer schemas reject the new verb, so update pinned snapshots and runtimes together. Existing verbs are unchanged.
+
 ## contracts-v1.5.0
 
 Add connector-local `propose_patch` for customer-key LLM patch proposals.

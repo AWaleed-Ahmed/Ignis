@@ -8,7 +8,7 @@ Public wire schemas for the persistent outbound connection between a customer-ho
 |---|---|---|
 | `envelope.schema.json` | both | Outer frame every message uses; `kind` selects the payload schema |
 | `job.schema.json` | dispatch → connector | New work offer: repository, commit SHA, narrowed location; no source code |
-| `action.schema.json` | dispatch → connector | One instructed step; `verb` is restricted to the six sandbox operations plus connector-local `propose_patch` |
+| `action.schema.json` | dispatch → connector | One instructed step; `verb` is restricted to the six sandbox operations plus connector-local `propose_patch` and `propose_and_validate` |
 | `result.schema.json` | connector → dispatch | Structured outcome of one action |
 | `terminal.schema.json` | dispatch → connector | Ends a job and instructs the connector to discard local state |
 | `ack.schema.json` | both | Receipt confirmation independent of action success or failure |
@@ -28,6 +28,7 @@ run_validation.request.json
 finalize_result.request.json
 destroy_sandbox.request.json
 propose_patch.request.json
+propose_and_validate.request.json
 ```
 
 Likewise, a successful `result` must validate against the corresponding dotted response schema, such as `deploy_revision.response.json` or `finalize_result.response.json`. This avoids competing definitions of the sandbox API.
@@ -35,6 +36,8 @@ Likewise, a successful `result` must validate against the corresponding dotted r
 No free-form prompt appears on this wire. A `job` identifies where the customer-hosted sandbox should look; an `action` identifies one typed operation to execute. Ranking, policy gates and the decision about the next action remain in `raphael-core`.
 
 `propose_patch` is the one model-backed verb. `raphael-core` sends typed incident context (failure, redacted evidence, localized targets, writable paths, attempt and budget). The connector reads code windows from its own clone, builds the prompt from its versioned template, and calls the customer's model with the customer's key. The key, prompt and completion never cross this wire. Because the request has no prompt field, a compromised `raphael-core` still cannot use a customer's key for anything other than a bounded patch proposal. The connector enforces its own hard call caps in addition to the request budget. Every proposal is untrusted: `raphael-core` applies its deterministic gates and sandbox validation before showing it.
+
+`propose_and_validate` moves that whole loop into the connector, so patch bytes stay in the customer's environment while it runs. It takes the same typed context plus the deploy manifests, the validation plan, an optional `max_changed_files` gate and an optional deterministic `fallback_patch`. The connector proposes (model first, then the fallback), checks each proposal against the writable paths and file limit, deploys it in the job's sandbox and validates it. It retries with the rejection reason until a patch validates or the budget runs out. The budget allows up to 3 deployed attempts, 120 s per model call, 360 s of model time and a 900 s loop deadline, and the action lease still applies. Only the validated patch is returned, with its deploy and validation results. `raphael-core` re-applies its own gates to that final patch before showing or publishing it.
 
 Every action carries an `action_id`. Replaying the same identifier must return a cached result rather than execute a side effect twice. This protects against duplicate deploys or finalization after reconnect and retry.
 

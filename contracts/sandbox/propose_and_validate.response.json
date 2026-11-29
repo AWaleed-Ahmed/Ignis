@@ -1,0 +1,255 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raphael.dev/contracts/sandbox/propose_and_validate.response.json",
+  "title": "ProposeAndValidateResponse",
+  "description": "Outcome of the connector-local fix loop. Only a validated patch is returned; rejected proposals are summarized without their contents. Credentials, prompts, raw completions and rendered manifests never appear here.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "attempts",
+    "usage"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "validated",
+        "not_validated",
+        "declined",
+        "unavailable"
+      ],
+      "description": "validated: final is present; not_validated: every deployed proposal failed or the budget ran out; declined: the model declined and no fallback was given; unavailable: no proposal could be produced."
+    },
+    "summary": {
+      "type": "string",
+      "maxLength": 2000
+    },
+    "attempts": {
+      "type": "array",
+      "maxItems": 6,
+      "description": "One entry per proposal considered, in order. At most budget.max_attempts of them were deployed.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "number",
+          "source",
+          "outcome"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 6
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "model",
+              "template"
+            ]
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "validated",
+              "validation_failed",
+              "deploy_failed",
+              "policy_rejected",
+              "schema_invalid",
+              "declined",
+              "unavailable",
+              "deadline_exceeded"
+            ]
+          },
+          "detail": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "files_changed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10
+          }
+        }
+      }
+    },
+    "final": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "patch",
+        "deploy",
+        "validation"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "enum": [
+            "model",
+            "template"
+          ]
+        },
+        "patch": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "files"
+          ],
+          "properties": {
+            "files": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 10,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "path",
+                  "content"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512,
+                    "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$",
+                    "description": "Repository-relative path; absolute paths and .. segments are invalid."
+                  },
+                  "content": {
+                    "type": "string",
+                    "maxLength": 262144
+                  }
+                }
+              }
+            }
+          }
+        },
+        "deploy": {
+          "$ref": "deploy_revision.response.json",
+          "not": {
+            "required": [
+              "rendered_files"
+            ]
+          },
+          "properties": {
+            "status": {
+              "const": "deployed"
+            }
+          }
+        },
+        "validation": {
+          "$ref": "validation_results.json"
+        }
+      }
+    },
+    "unavailable_reason": {
+      "type": "string",
+      "enum": [
+        "not_configured",
+        "budget_exhausted",
+        "provider_error",
+        "timeout",
+        "invalid_output"
+      ]
+    },
+    "usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "calls"
+      ],
+      "properties": {
+        "provider": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "local": {
+          "type": "boolean",
+          "description": "True when the model endpoint is customer-local and keyless."
+        },
+        "calls": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "input_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "output_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "latency_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "model_seconds": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "validated"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "final",
+          "summary"
+        ],
+        "properties": {
+          "final": {
+            "properties": {
+              "validation": {
+                "properties": {
+                  "passed": {
+                    "const": true
+                  },
+                  "fail_closed": {
+                    "const": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "not": {
+          "required": [
+            "final"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "unavailable"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "unavailable_reason"
+        ]
+      }
+    }
+  ]
+}

@@ -22,7 +22,8 @@
         "run_validation",
         "finalize_result",
         "destroy_sandbox",
-        "propose_patch"
+        "propose_patch",
+        "propose_and_validate"
       ]
     },
     "args": {
