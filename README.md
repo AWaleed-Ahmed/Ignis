@@ -227,6 +227,9 @@ Ignis reads exported environment variables. The controller does not load an
 | `RAPHAEL_CONNECTOR_LLM_PROVIDER` | Optional label in usage reports; defaults to `local` or `openai_compatible` |
 | `RAPHAEL_CONNECTOR_LLM_MAX_CALLS_PER_JOB` | `3` (1–3); hard cap enforced here, whatever Raphael requests |
 | `RAPHAEL_CONNECTOR_LLM_MAX_CALLS_PER_DAY` | `20`; hard daily cap, held in memory and reset on restart |
+| `RAPHAEL_CONNECTOR_FIX_LOOP_CALL_TIMEOUT_SECONDS` | `120` (1–120); per model call in `propose_and_validate`. Lower values override Raphael's request. |
+| `RAPHAEL_CONNECTOR_FIX_LOOP_MODEL_SECONDS` | `360` (1–360); total model time per fix loop |
+| `RAPHAEL_CONNECTOR_FIX_LOOP_DEADLINE_SECONDS` | `900` (1–900); whole-loop deadline, also bounded by the action lease |
 
 The connector runs inside the controller process. It polls
 `/v1/tenants/{tenant_id}/jobs/next` and posts results to `/v1/results` on the
@@ -254,6 +257,26 @@ action itself.
   enforced locally.
 - **Untrusted output:** every proposal is untrusted. Raphael gates it and validates it in the
   sandbox before showing it.
+
+### Connector-local fix loop (`propose_and_validate`)
+
+With `propose_and_validate` (contracts-v1.6.0), the connector runs the whole fix loop itself, so
+patch bytes stay in your environment until one validates.
+
+1. **Propose:** your model first, through the same `propose_patch/v1` template. Raphael's optional
+   deterministic template patch is the fallback when the model declines, is unavailable or
+   runs out of attempts.
+2. **Gate:** each proposal must stay inside the writable paths and the file limit and must
+   actually change something. Rejections are fed back to the next model call.
+3. **Deploy and validate:** the patch is deployed over the pristine clone in the job's
+   sandbox, then the validation plan runs. A failure is fed back as the retry reason.
+4. **Return:** only a validated patch goes back to Raphael, with its deploy and validation
+   results and without rendered manifests. Raphael re-applies its own gates before showing
+   or publishing it.
+
+There are at most 3 deployed attempts. Each model call gets up to 120 s, for hosted reasoning
+models, with 6 minutes of model time and a 15-minute loop in total. The `FIX_LOOP` variables
+above can only lower these limits.
 
 ## Roadmap
 

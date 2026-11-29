@@ -24,7 +24,9 @@ const PROTOCOL_VERSION: &str = "1.0";
 const MAX_RECONNECT_SECONDS: u64 = 30;
 // Match the bounded destroy RPC (70s), with 2s for transport/report work.
 const CLEANUP_HEADROOM_SECONDS: u64 = 72;
-const ALLOWED_VERBS: [&str; 7] = [
+mod fix_loop;
+
+const ALLOWED_VERBS: [&str; 8] = [
     "create_sandbox",
     "deploy_revision",
     "observe_failure",
@@ -33,6 +35,8 @@ const ALLOWED_VERBS: [&str; 7] = [
     "destroy_sandbox",
     // Connector-local: handled by the customer-key LLM proposer, never the controller.
     "propose_patch",
+    // Connector-local fix loop (contracts-v1.6.0): propose, gate, deploy, validate, retry.
+    "propose_and_validate",
 ];
 
 #[derive(Debug, Clone)]
@@ -1437,6 +1441,16 @@ where
                         .map_err(ConnectorError::Malformed)
                 }
             },
+            "propose_and_validate" => {
+                fix_loop::run(
+                    self.proposer.as_deref(),
+                    self.executor.as_ref(),
+                    local,
+                    &action,
+                    deadline,
+                )
+                .await
+            }
             _ => {
                 self.executor
                     .execute(&local.job, local, &action, deadline)
@@ -1795,6 +1809,9 @@ fn validate_action_args(verb: &str, args: &Value) -> Result<(), ConnectorError> 
     match verb {
         "propose_patch" => {
             crate::llm::proposer::validate_request(args).map_err(ConnectorError::Malformed)?;
+        }
+        "propose_and_validate" => {
+            fix_loop::validate_request(args).map_err(ConnectorError::Malformed)?;
         }
         "create_sandbox" => {
             allowed_keys(
