@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raphael.dev/contracts/sandbox/propose_and_validate.request.json",
+  "title": "ProposeAndValidateRequest",
+  "description": "Connector-local fix loop. The connector proposes a patch (customer model first, then the optional template fallback), applies its own gates, deploys it in the job's sandbox and validates it, retrying within the budget. Patch bytes never return to raphael-core until one is validated. Like propose_patch, the request has no prompt field.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "repository_sha",
+    "failure",
+    "targets",
+    "constraints",
+    "manifests",
+    "validation_plan",
+    "budget"
+  ],
+  "properties": {
+    "repository_sha": {
+      "type": "string",
+      "minLength": 7,
+      "description": "Revision the connector already cloned for this job."
+    },
+    "failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "failure_class",
+        "signature_key"
+      ],
+      "properties": {
+        "failure_class": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "signature_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 2000
+        }
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "maxItems": 10,
+      "description": "Redacted evidence summaries chosen by raphael-core.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "evidence_id",
+          "summary"
+        ],
+        "properties": {
+          "evidence_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 600
+          }
+        }
+      }
+    },
+    "targets": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 5,
+      "description": "Localized lines; the connector sends the model a window of context_lines around each.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "line"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$",
+            "description": "Repository-relative path; absolute paths and .. segments are invalid."
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "context_lines": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 200,
+            "default": 120
+          }
+        }
+      }
+    },
+    "constraints": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "writable_path_prefixes"
+      ],
+      "properties": {
+        "writable_path_prefixes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "must": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "maxLength": 300
+          }
+        },
+        "must_not": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "maxLength": 300
+          }
+        },
+        "max_changed_files": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 3,
+          "description": "Proposals touching more files are rejected by the connector gate."
+        }
+      }
+    },
+    "manifests": {
+      "$ref": "deploy_revision.request.json#/properties/manifests"
+    },
+    "wait_seconds": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 600
+    },
+    "validation_plan": {
+      "$ref": "run_validation.request.json#/properties/plan"
+    },
+    "fallback_patch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "files"
+      ],
+      "description": "Optional deterministic template patch from raphael-core, tried only after the model declines, is unavailable, or fails. It goes through the same connector gate.",
+      "properties": {
+        "source": {
+          "type": "string",
+          "enum": [
+            "template"
+          ]
+        },
+        "template_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "content"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$",
+                "description": "Repository-relative path; absolute paths and .. segments are invalid."
+              },
+              "content": {
+                "type": "string",
+                "maxLength": 262144
+              }
+            }
+          }
+        }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_attempts",
+        "max_output_tokens",
+        "per_call_timeout_seconds",
+        "total_model_seconds",
+        "loop_deadline_seconds"
+      ],
+      "description": "Loop limits from raphael-core. The connector also enforces its own hard caps and the action lease.",
+      "properties": {
+        "max_attempts": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3,
+          "description": "Proposals deployed and validated, model and template combined."
+        },
+        "max_output_tokens": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 4096
+        },
+        "per_call_timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120
+        },
+        "total_model_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 360
+        },
+        "loop_deadline_seconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 900
+        }
+      }
+    }
+  }
+}
