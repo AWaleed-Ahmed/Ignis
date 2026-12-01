@@ -71,6 +71,9 @@ fn cause(message: &str) -> &'static str {
 pub fn analyze(obs: &WorkloadObservation) -> Option<AnalyzedSignature> {
     let mut failures = Vec::new();
     for pod in &obs.pods {
+        if pod.superseded {
+            continue;
+        }
         for c in &pod.container_statuses {
             let Some(reason @ ("ImagePullBackOff" | "ErrImagePull")) = c.waiting_reason.as_deref()
             else {
