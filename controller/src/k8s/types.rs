@@ -44,6 +44,9 @@ pub struct ObservedPod {
     pub created_at: Option<DateTime<Utc>>,
     pub replica_set: Option<(String, String)>,
     pub deployment: Option<String>,
+    /// Pod is terminating or belongs to a ReplicaSet the Deployment has rolled
+    /// past. Its status describes the previous revision, not the current one.
+    pub superseded: bool,
     pub name: String,
     pub phase: String,
     pub container_statuses: Vec<ObservedContainerStatus>,

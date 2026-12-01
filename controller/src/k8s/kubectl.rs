@@ -831,6 +831,9 @@ fn parse_pods_json(raw: &str) -> Vec<ObservedPod> {
                 created_at: json_time(item, "/metadata/creationTimestamp"),
                 replica_set: controller_owner(item, "ReplicaSet"),
                 deployment: None,
+                superseded: item
+                    .pointer("/metadata/deletionTimestamp")
+                    .is_some_and(|v| !v.is_null()),
                 phase: json_string(item, "/status/phase").unwrap_or_else(|| "Unknown".into()),
                 container_statuses: statuses,
             }
@@ -860,12 +863,23 @@ fn resolve_deployment_owners(pods: &mut [ObservedPod], raw: &str, namespace: &st
         let Some((dep_name, dep_uid)) = controller_owner(rs, "Deployment") else {
             continue;
         };
-        if items.iter().any(|item| {
+        if let Some(deployment) = items.iter().find(|item| {
             item.get("kind").and_then(|v| v.as_str()) == Some("Deployment")
                 && json_string(item, "/metadata/name").as_deref() == Some(dep_name.as_str())
                 && json_string(item, "/metadata/uid").as_deref() == Some(dep_uid.as_str())
                 && json_string(item, "/metadata/namespace").as_deref() == Some(namespace)
         }) {
+            // During a rollout the old ReplicaSet's Pod can still report the
+            // previous revision's pull failure for a moment after the new Pod
+            // is Ready. Only the Deployment's current revision describes it.
+            const REVISION: &str = "/metadata/annotations/deployment.kubernetes.io~1revision";
+            if let (Some(rs_revision), Some(current)) =
+                (json_string(rs, REVISION), json_string(deployment, REVISION))
+            {
+                if rs_revision != current {
+                    pod.superseded = true;
+                }
+            }
             pod.deployment = Some(dep_name);
         }
     }
@@ -1076,5 +1090,85 @@ mod image_evidence_tests {
                 "{control}"
             );
         }
+    }
+
+    /// Raphael kind run 46432950716: right after the patched rollout the old
+    /// ReplicaSet's Pod still reported ErrImagePull, so the after-signature
+    /// repeated the before-signature and a successful repair failed validation.
+    #[test]
+    fn rollout_ignores_pods_from_superseded_replica_sets() {
+        let pull_failure = |name: &str, uid: &str, rs: &str, image: &str, deleting: bool| {
+            let mut metadata = json!({"name": name, "uid": uid, "ownerReferences": [
+                {"kind": "ReplicaSet", "name": rs, "uid": rs, "controller": true}]});
+            if deleting {
+                metadata["deletionTimestamp"] = json!("2026-11-30T13:58:14Z");
+            }
+            json!({"metadata": metadata,
+                "spec": {"containers": [{"name": "api", "image": image}]},
+                "status": {"phase": "Pending", "containerStatuses": [{
+                    "name": "api", "image": image, "ready": false,
+                    "state": {"waiting": {"reason": "ErrImagePull", "message": "manifest unknown"}}}]}})
+        };
+        let ready = json!({"metadata": {"name": "app-new", "uid": "pod-new", "ownerReferences": [
+                {"kind": "ReplicaSet", "name": "rs-new", "uid": "rs-new", "controller": true}]},
+            "spec": {"containers": [{"name": "api", "image": "registry.example/app:good"}]},
+            "status": {"phase": "Running", "containerStatuses": [{
+                "name": "api", "image": "registry.example/app:good", "ready": true,
+                "state": {"running": {}}}]}});
+        let replica_set = |name: &str, revision: &str| {
+            json!({"kind": "ReplicaSet", "metadata": {
+            "name": name, "uid": name, "namespace": "owned",
+            "annotations": {"deployment.kubernetes.io/revision": revision},
+            "ownerReferences": [{"kind": "Deployment", "name": "app", "uid": "dep-1", "controller": true}]}})
+        };
+        let owners = |current: &str| {
+            json!({"items": [
+            replica_set("rs-old", "1"), replica_set("rs-new", "2"),
+            {"kind": "Deployment", "metadata": {"name": "app", "uid": "dep-1", "namespace": "owned",
+                "annotations": {"deployment.kubernetes.io/revision": current}}}]})
+            .to_string()
+        };
+        let observe = |pods_json: serde_json::Value, current: &str| {
+            let mut pods = parse_pods_json(&pods_json.to_string());
+            resolve_deployment_owners(&mut pods, &owners(current), "owned");
+            crate::observe::observe(
+                &WorkloadObservation {
+                    source: ObservationSource::Runtime,
+                    events: vec![],
+                    pods,
+                    rendered_hint: None,
+                },
+                None,
+            )
+        };
+        let old = pull_failure(
+            "app-old",
+            "pod-old",
+            "rs-old",
+            "registry.example/app:bad",
+            false,
+        );
+
+        // Outgoing Pod before the ReplicaSet controller marks it for deletion.
+        let after = observe(json!({"items": [old.clone(), ready.clone()]}), "2");
+        assert_ne!(after.class, "bad_image_reference");
+        assert!(!after.key.starts_with("image_pull:"), "{}", after.key);
+
+        // Outgoing Pod already terminating, even without revision annotations.
+        let deleting = pull_failure(
+            "app-old",
+            "pod-old",
+            "rs-old",
+            "registry.example/app:bad",
+            true,
+        );
+        let mut pods = parse_pods_json(&json!({"items": [deleting]}).to_string());
+        assert!(pods[0].superseded);
+        resolve_deployment_owners(&mut pods, r#"{"items": []}"#, "owned");
+        assert!(pods[0].superseded);
+
+        // The current revision's own pull failure is still reported.
+        let current = observe(json!({"items": [old]}), "1");
+        assert_eq!(current.class, "bad_image_reference");
     }
 }
