@@ -1,0 +1,68 @@
+{{- if .Values.rbac.create }}
+# Sandboxes are one namespace per run (raphael-run-*), created and deleted by the connector,
+# so the permissions below are bound cluster-wide: RBAC cannot grant rights in a namespace
+# that does not exist yet. Every rule is listed and justified in docs/packaging.md.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "ignis.fullname" . }}
+  labels:
+    {{- include "ignis.labels" . | nindent 4 }}
+rules:
+  # Create, label (pod-security + ownership labels), list (TTL leak sweep) and delete the
+  # per-run sandbox namespaces.
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["create", "get", "list", "patch", "delete"]
+  # Apply the revision under test and the isolation baseline (quota, limit range, service
+  # account, network policies) in a sandbox namespace.
+  - apiGroups: [""]
+    resources: ["configmaps", "services", "serviceaccounts", "persistentvolumeclaims", "resourcequotas", "limitranges"]
+    verbs: ["get", "list", "create", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets"]
+    verbs: ["get", "list", "watch", "create", "patch", "update"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get", "list", "create", "patch", "update"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies", "ingresses"]
+    verbs: ["get", "list", "create", "patch", "update"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list", "create", "patch", "update"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list", "create", "patch", "update"]
+  # Diagnosis: read the sandbox copy's pods, logs, events and ReplicaSets. Read-only.
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]
+  # HTTP health checks against a sandbox Service use `kubectl port-forward`.
+  - apiGroups: [""]
+    resources: ["pods/portforward"]
+    verbs: ["create"]
+  {{- if .Values.rbac.sandboxSecrets }}
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "patch", "update"]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "ignis.fullname" . }}
+  labels:
+    {{- include "ignis.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "ignis.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "ignis.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

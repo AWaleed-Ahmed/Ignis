@@ -48,7 +48,64 @@ and tests, but does not establish real Kubernetes behavior or network isolation.
 > Terminal recording or GIF pending: capture the mock lifecycle below, or a
 > separately verified Kubernetes failure-to-fix run. Label the backend shown.
 
-<!-- TODO: Add a real terminal recording or GIF after capturing and reviewing it. -->
+<!-- Demo recording pending; install steps are in the next section. -->
+
+## Install as a Raphael connector
+
+Run Ignis in your own cluster as Raphael's outbound connector. It polls Raphael for jobs,
+reproduces the failure and validates a fix in a throwaway sandbox namespace, and posts the
+result back. Nothing connects in to your cluster.
+
+**Prerequisites**
+
+- A Kubernetes cluster you can use for sandboxes (a dedicated or non-production cluster is
+  recommended; see [what it can do](docs/packaging.md#permissions)), `kubectl` access to it,
+  and Helm 3.
+- A Raphael account with permission to manage integrations.
+- Optional: an OpenAI-compatible model endpoint and key (or a local one such as Ollama) for
+  model-backed patch proposals. The key stays in the connector.
+
+**1. Create a connector token.** In the Raphael console open **Integrations**, create a
+connector, and copy the token (it is shown once) and the tenant ID.
+
+**2. Install.**
+
+```bash
+helm upgrade --install ignis ./deploy/helm/ignis \
+  --namespace ignis --create-namespace \
+  --set raphael.url=https://<your-raphael-dispatch-url> \
+  --set raphael.tenantId=<tenant-id> \
+  --set raphael.token=<connector-token>
+```
+
+Add `--set llm.baseUrl=https://api.openai.com/v1 --set llm.model=<model> --set llm.apiKey=<key>`
+for model-backed proposals. To keep secrets out of Helm's release record, create the Secret
+yourself and use `--set existingSecret=<name>`
+([details](docs/packaging.md#configuration-secret)). The image defaults to
+`ghcr.io/awaleed-ahmed/ignis:<chart appVersion>`; to build it yourself see
+[docs/packaging.md](docs/packaging.md#container-image) and add `--set image.repository=... --set image.tag=...`.
+
+**3. Verify it is connected.**
+
+```bash
+kubectl -n ignis rollout status deploy/ignis
+kubectl -n ignis logs deploy/ignis | grep -i "contract handshake"
+```
+
+The log shows `contract handshake ok`. If it shows `contract version mismatch, refusing jobs`,
+upgrade Ignis or Raphael so their contract versions line up. In the console, the connector on
+the **Integrations** page shows a recent last-used time within a few seconds.
+
+**4. Uninstall.**
+
+```bash
+helm uninstall ignis -n ignis
+kubectl delete namespace ignis
+kubectl delete namespace -l raphael.managed=true   # any sandbox left behind
+```
+
+Then revoke the connector in the console. Prebuilt binaries for linux/amd64 and
+linux/arm64 are attached to each versioned release for running without a container.
 
 The [usage example](#usage) creates and destroys a mock sandbox without Docker,
 a Kubernetes cluster or an external Raphael service.
@@ -221,6 +278,7 @@ Ignis reads exported environment variables. The controller does not load an
 | `RAPHAEL_CONNECTOR_TENANT_ID` | `connector`; must match the dispatch token's tenant |
 | `RAPHAEL_CONNECTOR_POLL_INTERVAL_MS` | `1000` |
 | `RAPHAEL_CONNECTOR_HTTP_TIMEOUT_SECONDS` | `30`, positive integer |
+| `RAPHAEL_CONNECTOR_HEARTBEAT_INTERVAL_SECONDS` | `60` (minimum 5); how often the connector re-checks Raphael's contract version. Below a compatible version it refuses jobs. See [docs/packaging.md](docs/packaging.md#heartbeat-and-contract-handshake). |
 | `RAPHAEL_CONNECTOR_LLM_BASE_URL` | Unset disables `propose_patch` (it answers `unavailable`). Otherwise your model's OpenAI-compatible base URL, such as `https://api.openai.com/v1` or `http://localhost:11434/v1` for Ollama. Non-local endpoints must use https. |
 | `RAPHAEL_CONNECTOR_LLM_MODEL` | Required with a base URL; the model name your endpoint serves |
 | `RAPHAEL_CONNECTOR_LLM_API_KEY` | Your provider key. Required for non-local endpoints; optional for local (loopback, private network, in-cluster) servers. |

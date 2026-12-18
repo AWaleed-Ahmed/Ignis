@@ -1,0 +1,13 @@
+.git
+.github
+**/target
+.raphael-data
+.raphael-artifacts
+tests/.venv
+.venv
+.env*
+*.pem
+*.key
+docs
+assets
+deploy

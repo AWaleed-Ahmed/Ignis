@@ -1,0 +1,56 @@
+image:
+  repository: ghcr.io/awaleed-ahmed/ignis
+  # Defaults to the chart appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+raphael:
+  # Required. Base URL of Raphael's dispatch service (not a /jobs/next URL).
+  url: ""
+  # Required. Connector token from the console's Integrations page (starts with the
+  # connector prefix shown there). Prefer `existingSecret` so it never lands in Helm history.
+  token: ""
+  # Required. The tenant the token belongs to; the connector polls that tenant's queue.
+  tenantId: ""
+
+# Optional bring-your-own model. The key never leaves the connector. Leave baseUrl empty to
+# disable model-backed patch proposals.
+llm:
+  baseUrl: ""
+  model: ""
+  apiKey: ""
+
+# Use a Secret you created yourself instead of letting the chart create one. It must hold
+# the keys RAPHAEL_CONNECTOR_DISPATCH_URL, RAPHAEL_CONNECTOR_TOKEN and
+# RAPHAEL_CONNECTOR_TENANT_ID, plus optionally RAPHAEL_CONNECTOR_LLM_BASE_URL,
+# RAPHAEL_CONNECTOR_LLM_MODEL and RAPHAEL_CONNECTOR_LLM_API_KEY.
+existingSecret: ""
+
+# Seconds between version/contract heartbeats and contract re-checks (minimum 5).
+heartbeatIntervalSeconds: 60
+
+rbac:
+  create: true
+  # Let the connector create/update Secret objects inside sandbox namespaces. Needed only
+  # for repositories whose manifests include Secrets (or secret fixtures). Off by default
+  # because the rule applies to every namespace; see docs/packaging.md.
+  sandboxSecrets: false
+
+serviceAccount:
+  create: true
+  name: ""
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+# Extra environment variables, e.g. RAPHAEL_CONNECTOR_POLL_INTERVAL_MS.
+extraEnv: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+podAnnotations: {}

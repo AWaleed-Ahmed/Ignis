@@ -1,0 +1,9 @@
+apiVersion: v2
+name: ignis
+description: Ignis connector for Raphael. Reproduces failed Kubernetes deploys and validates fixes in isolated sandbox namespaces.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/AWaleed-Ahmed/Ignis
+sources:
+  - https://github.com/AWaleed-Ahmed/Ignis

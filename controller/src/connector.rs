@@ -25,6 +25,7 @@ const MAX_RECONNECT_SECONDS: u64 = 30;
 // Match the bounded destroy RPC (70s), with 2s for transport/report work.
 const CLEANUP_HEADROOM_SECONDS: u64 = 72;
 mod fix_loop;
+pub mod heartbeat;
 
 const ALLOWED_VERBS: [&str; 8] = [
     "create_sandbox",
@@ -728,6 +729,7 @@ pub struct Connector<E = ControllerExecutor, C = GitWorkspaceCloner> {
     jobs: Arc<Mutex<HashMap<String, LocalJob>>>,
     recovery: Arc<RecoveryStore>,
     proposer: Option<Arc<crate::llm::proposer::Proposer>>,
+    contract: Arc<heartbeat::ContractState>,
 }
 
 impl Connector<ControllerExecutor, GitWorkspaceCloner> {
@@ -778,6 +780,24 @@ where
             jobs: Arc::new(Mutex::new(HashMap::new())),
             recovery,
             proposer: None,
+            contract: Arc::new(heartbeat::ContractState::default()),
+        }
+    }
+
+    /// Check dispatch's contract version now; refuses jobs while it is incompatible.
+    pub async fn handshake(&self) {
+        if let Ok(client) = Client::builder().timeout(self.config.http_timeout).build() {
+            self.contract
+                .handshake(&client, &self.config.dispatch_url)
+                .await;
+        }
+    }
+
+    /// Re-run the handshake every `interval`. Spawn alongside `run_forever`.
+    pub async fn run_heartbeat(self: Arc<Self>, interval: Duration) {
+        loop {
+            sleep(interval).await;
+            self.handshake().await;
         }
     }
 
@@ -880,12 +900,19 @@ where
             self.config.dispatch_url.trim_end_matches('/'),
             self.config.tenant_id
         );
-        let response = client
-            .get(url)
-            .bearer_auth(&self.config.token)
+        if self.contract.refusing() {
+            // The handshake task re-checks and clears this once versions agree.
+            warn!("refusing jobs: connector and dispatch contract versions are incompatible");
+            sleep(Duration::from_secs(10)).await;
+            return Ok(());
+        }
+        let response = self
+            .contract
+            .decorate(client.get(url).bearer_auth(&self.config.token))
             .send()
             .await
             .map_err(|e| ConnectorError::Execution(e.to_string()))?;
+        self.contract.record_poll();
         if response.status() == reqwest::StatusCode::UNAUTHORIZED
             || response.status() == reqwest::StatusCode::FORBIDDEN
         {
@@ -2862,6 +2889,53 @@ mod tests {
         assert!(requests
             .iter()
             .all(|request| request.starts_with("GET /v1/tenants/connector/jobs/next")));
+    }
+
+    #[tokio::test]
+    async fn poll_sends_heartbeat_headers_and_mismatch_refuses_jobs() {
+        use axum::{http::HeaderMap, routing::get, Json, Router};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen: Arc<std::sync::Mutex<Vec<HeaderMap>>> = Arc::default();
+        let sink = seen.clone();
+        let app = Router::new()
+            .route(
+                "/v1/tenants/connector/jobs/next",
+                get(move |headers: HeaderMap| {
+                    sink.lock().unwrap().push(headers);
+                    async { Json(json!({"messages": [], "pending": false})) }
+                }),
+            )
+            .route(
+                "/health",
+                get(|| async { Json(json!({"status": "ok", "contracts_version": "9.0.0"})) }),
+            );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut cfg = config();
+        cfg.dispatch_url = format!("http://{address}");
+        cfg.polling_interval = Duration::from_millis(1);
+        let connector = Connector::new(cfg, FakeExecutor::default());
+        connector.run_once().await.unwrap();
+        connector.run_once().await.unwrap();
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 2);
+            assert_eq!(
+                seen[0].get(heartbeat::HEADER_VERSION).unwrap(),
+                heartbeat::CONNECTOR_VERSION
+            );
+            assert_eq!(
+                seen[0].get(heartbeat::HEADER_CONTRACTS).unwrap(),
+                heartbeat::CONTRACTS_VERSION
+            );
+            assert!(seen[0].get(heartbeat::HEADER_LAST_POLL).is_none());
+            assert!(seen[1].get(heartbeat::HEADER_LAST_POLL).is_some());
+        }
+        connector.handshake().await;
+        // A refusing connector sleeps instead of polling.
+        let refused = tokio::time::timeout(Duration::from_millis(300), connector.run_once()).await;
+        assert!(refused.is_err(), "refusal should be sleeping, not polling");
+        assert_eq!(seen.lock().unwrap().len(), 2, "no poll while refusing jobs");
     }
 
     #[tokio::test]

@@ -86,7 +86,20 @@ async fn main() -> anyhow::Result<()> {
             Connector::from_config(config, recovery)
                 .with_proposer(llm.map(raphael_sandbox_controller::llm::proposer::Proposer::new)),
         );
+        tracing::info!(
+            connector_version = raphael_sandbox_controller::connector::heartbeat::CONNECTOR_VERSION,
+            contracts_version = raphael_sandbox_controller::connector::heartbeat::CONTRACTS_VERSION,
+            "connector identity"
+        );
+        let heartbeat = connector.clone();
+        let heartbeat_interval =
+            raphael_sandbox_controller::connector::heartbeat::interval_from_env();
         tokio::spawn(async move {
+            heartbeat.run_heartbeat(heartbeat_interval).await;
+        });
+        tokio::spawn(async move {
+            // Handshake before the first poll so a mismatched connector never claims a job.
+            connector.handshake().await;
             if let Err(error) = connector.rehydrate().await {
                 tracing::warn!(error = %error, "connector recovery rehydration failed");
             }
