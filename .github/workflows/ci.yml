@@ -56,6 +56,60 @@ jobs:
       - name: Run contract tests
         run: python -m pytest -q tests/test_contracts.py
 
+  image:
+    name: Container image (${{ matrix.platform }}, build only)
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Built natively on each architecture and never pushed.
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          push: false
+          cache-from: type=gha,scope=${{ matrix.platform }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
+
+  chart:
+    name: Helm chart
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+
+      - name: Lint
+        run: |
+          helm lint deploy/helm/ignis \
+            --set raphael.url=https://raphael.example.com \
+            --set raphael.token=test --set raphael.tenantId=tenant
+
+      - name: Render (defaults, existing secret, optional features)
+        run: |
+          base="--set raphael.url=https://raphael.example.com --set raphael.token=test --set raphael.tenantId=tenant"
+          helm template ignis deploy/helm/ignis $base > /dev/null
+          helm template ignis deploy/helm/ignis $base \
+            --set llm.baseUrl=http://ollama:11434/v1 --set llm.model=m \
+            --set rbac.sandboxSecrets=true > /dev/null
+          helm template ignis deploy/helm/ignis --set existingSecret=ignis-config > /dev/null
+          if helm template ignis deploy/helm/ignis 2>/dev/null; then
+            echo "chart must require raphael.url/token/tenantId" >&2; exit 1
+          fi
+
   secrets:
     name: Secret scan
     runs-on: ubuntu-latest
