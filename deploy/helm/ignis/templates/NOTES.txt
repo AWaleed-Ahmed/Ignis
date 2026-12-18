@@ -1,0 +1,7 @@
+Ignis connector installed in namespace {{ .Release.Namespace }}.
+
+Check it is running and talking to Raphael:
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "ignis.fullname" . }}
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "ignis.fullname" . }} | grep -i "contract handshake"
+
+Then open Integrations in the Raphael console: the connector shows a recent "last used" time.
