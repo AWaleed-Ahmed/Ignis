@@ -24,9 +24,33 @@ docker buildx create --use --name ignis-builder
 docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/awaleed-ahmed/ignis:dev .
 ```
 
-Add `--push` to publish, or `--load` with a single `--platform` to load it into the local
+Releases are published by [publish.yml](../.github/workflows/publish.yml) (see
+[Publishing](#publishing)). Add `--push` to publish by hand, or `--load` with a single `--platform` to load it into the local
 daemon. CI builds each architecture natively (no push) on every pull request. Tool versions
 are build arguments: `--build-arg KUBECTL_VERSION=v1.36.3` and so on.
+
+## Publishing
+
+Pushing a final or pre-release tag like `v0.1.0` runs
+[publish.yml](../.github/workflows/publish.yml) with the repository `GITHUB_TOKEN`
+(`packages: write`):
+
+1. Checks the tag matches the crate version in `controller/Cargo.toml`.
+2. Builds the image natively on amd64 and arm64 and pushes one multi-arch manifest to
+   `ghcr.io/awaleed-ahmed/ignis:<version>`, plus `:latest` for a final (non-pre-release) tag.
+3. Lints and packages the chart with `version` and `appVersion` both set to the release
+   version, so the default image tag matches, and pushes it to
+   `oci://ghcr.io/awaleed-ahmed/charts/ignis`.
+
+`contracts-v*` tags do not match the trigger. Bump `version` in `controller/Cargo.toml` before
+tagging.
+
+**Owner steps for the first release.** GHCR packages are created private. After the first
+tag publishes, open the repository owner's Packages page and, for both `ignis` and
+`charts/ignis`, go to Package settings, link the package to the Ignis repository if it is
+not already, and change visibility to Public. Until then anonymous `docker pull` and
+`helm install` fail with an authorization error. This is needed once; later versions inherit it.
+Verify with a logged-out `helm show chart oci://ghcr.io/awaleed-ahmed/charts/ignis --version <x.y.z>`.
 
 ## Release binaries
 
@@ -101,6 +125,29 @@ kubectl -n ignis create secret generic ignis-config \
   --from-literal=RAPHAEL_CONNECTOR_TOKEN=...
 ```
 
+## Polling cost
+
+Raphael's core is billed per request, so the connector polls slowly and backs off when idle:
+
+- Poll every `RAPHAEL_CONNECTOR_POLL_INTERVAL_MS` (default `10000`; chart `pollIntervalSeconds`).
+- After each consecutive empty poll the delay doubles (10 s, 20 s, 40 s, 60 s, 60 s, ...) up to
+  `RAPHAEL_CONNECTOR_POLL_MAX_INTERVAL_MS` (default `60000`; chart `pollMaxIntervalSeconds`).
+  Each delay is shortened by a random 0-20% so connectors do not poll in lockstep, and never
+  exceeds the ceiling.
+- A poll that returns a job resets the delay to the base interval straight away.
+
+Expected requests per connector over a 30-day month at the defaults:
+
+| State | Poll calls | Heartbeat `/health` calls (60 s) | Total |
+| --- | --- | --- | --- |
+| Idle all month (about 54 s average delay with jitter) | about 48,000 | 43,200 | about 91,000 |
+| Busy all month (a job always waiting, 10 s) | at most 259,200 | 43,200 | at most 302,400 |
+
+The previous 1 s default was about 2.59 million poll calls a month. A real connector sits between
+the two rows. To cut idle traffic further raise `pollMaxIntervalSeconds` and
+`heartbeatIntervalSeconds` (for example 120 and 300); a longer ceiling delays pickup of a new job
+by up to that long. Check your Vercel plan's current invocation allowance against these numbers.
+
 ## Heartbeat and contract handshake
 
 **Heartbeat.** Every job poll (`GET /v1/tenants/{tenant}/jobs/next`) carries three request
@@ -109,8 +156,10 @@ headers: `X-Ignis-Version` (connector release), `X-Ignis-Contracts-Version` (the
 dispatch, absent on the first). Raphael already stamps `last_used_at` on the connector row
 for every authenticated poll, so the console can show "connected" today with no change. The
 headers are ignored by a dispatch that does not read them. Polls happen every
-`RAPHAEL_CONNECTOR_POLL_INTERVAL_MS` (default 1 s), which is the effective heartbeat period;
-lease renewals during long actions also authenticate and keep `last_used_at` fresh.
+`RAPHAEL_CONNECTOR_POLL_INTERVAL_MS` (default 10 s) while jobs flow and back off to
+`RAPHAEL_CONNECTOR_POLL_MAX_INTERVAL_MS` (default 60 s) when idle, so the effective heartbeat
+period is at most about a minute; a "connected" indicator should allow for at least two
+minutes of silence. Lease renewals during long actions also authenticate and keep `last_used_at` fresh.
 
 **Handshake.** Dispatch's unauthenticated `GET /health` reports `contracts_version`. The
 connector reads it before its first poll and then every

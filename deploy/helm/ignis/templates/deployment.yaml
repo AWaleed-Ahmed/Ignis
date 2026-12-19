@@ -46,6 +46,10 @@ spec:
               value: kubectl
             - name: RAPHAEL_CONNECTOR_HEARTBEAT_INTERVAL_SECONDS
               value: {{ .Values.heartbeatIntervalSeconds | quote }}
+            - name: RAPHAEL_CONNECTOR_POLL_INTERVAL_MS
+              value: {{ mul (int .Values.pollIntervalSeconds) 1000 | quote }}
+            - name: RAPHAEL_CONNECTOR_POLL_MAX_INTERVAL_MS
+              value: {{ mul (int .Values.pollMaxIntervalSeconds) 1000 | quote }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
