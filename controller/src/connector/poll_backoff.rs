@@ -30,7 +30,9 @@ impl PollBackoff {
     /// Delay (before jitter) after the `n`th consecutive empty poll, `n >= 1`:
     /// base, 2*base, 4*base, ... capped at max.
     pub fn nominal_delay(&self, n: u32) -> Duration {
-        let factor = 1u32.checked_shl(n.saturating_sub(1).min(31)).unwrap_or(u32::MAX);
+        let factor = 1u32
+            .checked_shl(n.saturating_sub(1).min(31))
+            .unwrap_or(u32::MAX);
         self.base.saturating_mul(factor).min(self.max)
     }
 
