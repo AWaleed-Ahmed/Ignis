@@ -1,0 +1,153 @@
+name: Publish image and chart
+
+# On a version tag such as v0.1.0, publish the multi-arch image to
+# ghcr.io/awaleed-ahmed/ignis:<version> (and :latest for a final release) and the Helm chart to
+# oci://ghcr.io/awaleed-ahmed/charts/ignis with version, appVersion and the image tag all set
+# to the release version. Contract tags (contracts-v*) do not match this pattern.
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/awaleed-ahmed/ignis
+  CHART_REPO: oci://ghcr.io/awaleed-ahmed/charts
+
+jobs:
+  version:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - id: v
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          crate="$(grep -m1 '^version = ' controller/Cargo.toml | cut -d'"' -f2)"
+          test "${version%%-*}" = "${crate}" || { echo "tag ${GITHUB_REF_NAME} does not match crate version ${crate}" >&2; exit 1; }
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          case "$version" in *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;; *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;; esac
+
+  image:
+    name: Image (${{ matrix.platform }})
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Each architecture is built natively and pushed by digest; the next job stitches the
+      # digests into one multi-arch manifest.
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.platform }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
+
+      - name: Export digest
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ strategy.job-index }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+
+  manifest:
+    name: Multi-arch manifest
+    needs: [version, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create and push manifest
+        working-directory: /tmp/digests
+        run: |
+          tags="-t ${IMAGE}:${{ needs.version.outputs.version }}"
+          if [ "${{ needs.version.outputs.prerelease }}" = "false" ]; then
+            tags="$tags -t ${IMAGE}:latest"
+          fi
+          docker buildx imagetools create $tags $(printf "${IMAGE}@sha256:%s " *)
+
+      - name: Inspect
+        run: docker buildx imagetools inspect "${IMAGE}:${{ needs.version.outputs.version }}"
+
+  chart:
+    name: Helm chart
+    # The chart's default image tag is the version, so push the image first.
+    needs: [version, manifest]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+
+      - name: Lint
+        run: |
+          helm lint deploy/helm/ignis \
+            --set raphael.url=https://raphael.example.com \
+            --set raphael.token=test --set raphael.tenantId=tenant
+
+      - name: Package
+        run: |
+          v="${{ needs.version.outputs.version }}"
+          helm package deploy/helm/ignis --version "$v" --app-version "$v" --destination dist
+          ls dist
+
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io --username "${{ github.actor }}" --password-stdin
+
+      - name: Push
+        run: helm push "dist/ignis-${{ needs.version.outputs.version }}.tgz" "${CHART_REPO}"

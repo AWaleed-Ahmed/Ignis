@@ -29,6 +29,14 @@ existingSecret: ""
 # Seconds between version/contract heartbeats and contract re-checks (minimum 5).
 heartbeatIntervalSeconds: 60
 
+# Seconds between job polls while jobs are arriving. Raphael's core is metered per request,
+# so keep this at 10 or more. Rendered as RAPHAEL_CONNECTOR_POLL_INTERVAL_MS.
+pollIntervalSeconds: 10
+# Ceiling for the idle backoff: after consecutive empty polls the delay doubles (with up to
+# 20% jitter) until it reaches this, and returns to pollIntervalSeconds when a job arrives.
+# Rendered as RAPHAEL_CONNECTOR_POLL_MAX_INTERVAL_MS.
+pollMaxIntervalSeconds: 60
+
 rbac:
   create: true
   # Let the connector create/update Secret objects inside sandbox namespaces. Needed only
@@ -47,7 +55,7 @@ resources:
   limits:
     memory: 512Mi
 
-# Extra environment variables, e.g. RAPHAEL_CONNECTOR_POLL_INTERVAL_MS.
+# Extra environment variables (listed after the chart's own, so they win on a clash).
 extraEnv: []
 
 nodeSelector: {}
