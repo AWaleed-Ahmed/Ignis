@@ -26,6 +26,7 @@ const MAX_RECONNECT_SECONDS: u64 = 30;
 const CLEANUP_HEADROOM_SECONDS: u64 = 72;
 mod fix_loop;
 pub mod heartbeat;
+pub mod poll_backoff;
 
 const ALLOWED_VERBS: [&str; 8] = [
     "create_sandbox",
@@ -47,6 +48,8 @@ pub struct ConnectorConfig {
     pub controller_url: String,
     pub tenant_id: String,
     pub polling_interval: Duration,
+    /// Ceiling for the idle backoff; never below `polling_interval`.
+    pub max_polling_interval: Duration,
     pub http_timeout: Duration,
 }
 
@@ -88,6 +91,19 @@ impl ConnectorConfig {
                 "RAPHAEL_CONNECTOR_HTTP_TIMEOUT_SECONDS must be a positive integer"
             ));
         }
+        let polling_interval = Duration::from_millis(
+            env::var("RAPHAEL_CONNECTOR_POLL_INTERVAL_MS")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(poll_backoff::DEFAULT_POLL_INTERVAL_MS),
+        );
+        let max_polling_interval = Duration::from_millis(
+            env::var("RAPHAEL_CONNECTOR_POLL_MAX_INTERVAL_MS")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(poll_backoff::DEFAULT_POLL_MAX_INTERVAL_MS),
+        )
+        .max(polling_interval);
         Ok(Some(Self {
             dispatch_url,
             token,
@@ -95,12 +111,8 @@ impl ConnectorConfig {
                 .unwrap_or_else(|_| "http://127.0.0.1:8090".to_string()),
             tenant_id: env::var("RAPHAEL_CONNECTOR_TENANT_ID")
                 .unwrap_or_else(|_| "connector".to_string()),
-            polling_interval: Duration::from_millis(
-                env::var("RAPHAEL_CONNECTOR_POLL_INTERVAL_MS")
-                    .ok()
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(1000),
-            ),
+            polling_interval,
+            max_polling_interval,
             http_timeout: Duration::from_secs(http_timeout_seconds),
         }))
     }
@@ -730,6 +742,7 @@ pub struct Connector<E = ControllerExecutor, C = GitWorkspaceCloner> {
     recovery: Arc<RecoveryStore>,
     proposer: Option<Arc<crate::llm::proposer::Proposer>>,
     contract: Arc<heartbeat::ContractState>,
+    poll_backoff: std::sync::Mutex<poll_backoff::PollBackoff>,
 }
 
 impl Connector<ControllerExecutor, GitWorkspaceCloner> {
@@ -773,6 +786,8 @@ where
         cloner: C,
         recovery: Arc<RecoveryStore>,
     ) -> Self {
+        let poll_backoff =
+            poll_backoff::PollBackoff::new(config.polling_interval, config.max_polling_interval);
         Self {
             config,
             executor: Arc::new(executor),
@@ -781,6 +796,7 @@ where
             recovery,
             proposer: None,
             contract: Arc::new(heartbeat::ContractState::default()),
+            poll_backoff: std::sync::Mutex::new(poll_backoff),
         }
     }
 
@@ -938,9 +954,11 @@ where
                 ConnectorError::Malformed("dispatch response missing messages array".into())
             })?;
         if messages.is_empty() {
-            sleep(self.config.polling_interval).await;
+            let delay = self.poll_backoff.lock().unwrap().next_idle_delay();
+            sleep(delay).await;
             return Ok(());
         }
+        self.poll_backoff.lock().unwrap().reset();
         let mut claim = body
             .get("claim")
             .cloned()
@@ -2525,6 +2543,7 @@ mod tests {
             controller_url: "http://127.0.0.1:8090".into(),
             tenant_id: "connector".into(),
             polling_interval: Duration::from_millis(1),
+            max_polling_interval: Duration::from_millis(1),
             http_timeout: Duration::from_secs(30),
         }
     }
