@@ -71,7 +71,7 @@ connector, and copy the token (it is shown once) and the tenant ID.
 **2. Install.**
 
 ```bash
-helm upgrade --install ignis ./deploy/helm/ignis \
+helm upgrade --install ignis oci://ghcr.io/awaleed-ahmed/charts/ignis --version <x.y.z> \
   --namespace ignis --create-namespace \
   --set raphael.url=https://<your-raphael-dispatch-url> \
   --set raphael.tenantId=<tenant-id> \
@@ -82,8 +82,16 @@ Add `--set llm.baseUrl=https://api.openai.com/v1 --set llm.model=<model> --set l
 for model-backed proposals. To keep secrets out of Helm's release record, create the Secret
 yourself and use `--set existingSecret=<name>`
 ([details](docs/packaging.md#configuration-secret)). The image defaults to
-`ghcr.io/awaleed-ahmed/ignis:<chart appVersion>`; to build it yourself see
-[docs/packaging.md](docs/packaging.md#container-image) and add `--set image.repository=... --set image.tag=...`.
+`ghcr.io/awaleed-ahmed/ignis:<chart appVersion>`.
+
+Building it yourself? Install from a checkout with `./deploy/helm/ignis` in place of the
+`oci://` reference, build the image as in
+[docs/packaging.md](docs/packaging.md#container-image), and add
+`--set image.repository=... --set image.tag=...`.
+
+The connector polls Raphael every 10 s and backs off to 60 s when idle
+([expected request volume](docs/packaging.md#polling-cost)); tune it with `pollIntervalSeconds`
+and `pollMaxIntervalSeconds`.
 
 **3. Verify it is connected.**
 
@@ -276,7 +284,8 @@ Ignis reads exported environment variables. The controller does not load an
 | `RAPHAEL_CONNECTOR_TOKEN` | Required bearer credential when the connector is enabled |
 | `RAPHAEL_CONNECTOR_CONTROLLER_URL` | `http://127.0.0.1:8090` |
 | `RAPHAEL_CONNECTOR_TENANT_ID` | `connector`; must match the dispatch token's tenant |
-| `RAPHAEL_CONNECTOR_POLL_INTERVAL_MS` | `1000` |
+| `RAPHAEL_CONNECTOR_POLL_INTERVAL_MS` | `10000`; base poll interval |
+| `RAPHAEL_CONNECTOR_POLL_MAX_INTERVAL_MS` | `60000`; idle backoff ceiling (never below the base). See [polling cost](docs/packaging.md#polling-cost). |
 | `RAPHAEL_CONNECTOR_HTTP_TIMEOUT_SECONDS` | `30`, positive integer |
 | `RAPHAEL_CONNECTOR_HEARTBEAT_INTERVAL_SECONDS` | `60` (minimum 5); how often the connector re-checks Raphael's contract version. Below a compatible version it refuses jobs. See [docs/packaging.md](docs/packaging.md#heartbeat-and-contract-handshake). |
 | `RAPHAEL_CONNECTOR_LLM_BASE_URL` | Unset disables `propose_patch` (it answers `unavailable`). Otherwise your model's OpenAI-compatible base URL, such as `https://api.openai.com/v1` or `http://localhost:11434/v1` for Ollama. Non-local endpoints must use https. |
